@@ -1,0 +1,37 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# --- Pipeline artifacts (regenerate with data_collector / vocab_builder / train_scorer) ---
+data/           # collected sample_*.npz shards
+outputs/        # run artifacts, debug frames
+vocab.npy       # K-means trajectory prototypes
+scorer.pt       # trained multi-head scorer weights
+*.npz
+*.npy
+*.pt
+*.pth
+
+# --- Stray pip redirect output (e.g. `pip install qwen-vl-utils>=0.0.14`) ---
+=*
+
+# --- LaTeX build artifacts ---
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.toc
+paper/*.fls
+paper/*.fdb_latexmk
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

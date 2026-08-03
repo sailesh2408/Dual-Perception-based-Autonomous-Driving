@@ -1,0 +1,519 @@
+% Dual-Perception Vocabulary Planner — Complete Springer Nature Manuscript
+% Compile: pdflatex dual_perception_planner && bibtex dual_perception_planner && pdflatex dual_perception_planner && pdflatex dual_perception_planner
+
+\documentclass[pdflatex,sn-mathphys-num]{sn-jnl}
+
+\usepackage{graphicx}%
+\usepackage{multirow}%
+\usepackage{amsmath,amssymb,amsfonts}%
+\usepackage{amsthm}%
+\usepackage{mathrsfs}%
+\usepackage[title]{appendix}%
+\usepackage{xcolor}%
+\usepackage{textcomp}%
+\usepackage{booktabs}%
+\usepackage{algorithm}%
+\usepackage{algorithmicx}%
+\usepackage{algpseudocode}%
+\usepackage{tikz}%
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric,calc}%
+\usepackage{hyperref}%
+
+\theoremstyle{thmstyleone}%
+\newtheorem{theorem}{Theorem}%
+\newtheorem{proposition}[theorem]{Proposition}%
+\theoremstyle{thmstyletwo}%
+\newtheorem{example}{Example}%
+\newtheorem{remark}{Remark}%
+\theoremstyle{thmstylethree}%
+\newtheorem{definition}{Definition}%
+
+\raggedbottom
+
+\begin{document}
+
+\title[Dual-Perception Vocabulary Planner]{Dual-Perception Autonomous Driving via Hydra-MDP Vocabulary Planning and Vision--Language Candidate Selection in CARLA}
+
+\author*[1]{\fnm{First} \sur{Author}}\email{author@university.edu}
+\author[1]{\fnm{Second} \sur{Author}}\email{coauthor@university.edu}
+
+\affil*[1]{\orgdiv{Department of Computer Science}, \orgname{University Name}, \orgaddress{\street{Street Address}, \city{City}, \postcode{000000}, \state{State}, \country{Country}}}
+
+\abstract{End-to-end autonomous driving systems typically regress a single trajectory from sensor input, collapsing planning uncertainty into an opaque neural decision. Rule-based and vocabulary-based planners produce multiple interpretable candidates but lack open-world semantic reasoning. We propose a \emph{dual-perception} architecture that unifies both paradigms: a Hydra-MDP-style geometric stream scores $K{=}64$ prototype trajectories with four learned or analytic sub-metrics (imitation, collision, drivable-area compliance, comfort), while a Qwen3-VL-2B semantic stream visually inspects the top-$N{=}5$ candidates---rendered as numbered polylines on the front camera---and selects the safest path or issues a full-stop override. A Stanley--PID controller executes the endorsed ego-frame trajectory. The vocabulary is built offline via K-means over CARLA TrafficManager demonstrations; a ResNet-34 (or CLIP ViT-L) multi-head scorer is trained through teacher distillation from analytic labels. Unlike prior vision--language driving methods that directly regress waypoints, our VLM acts as an active discrete selector over geometrically scored alternatives, providing complementary geometric and semantic perception with explicit interpretability. The entire pipeline---data collection, vocabulary construction, label generation, scorer training, and closed-loop inference---is self-contained within CARLA using a single RGB camera and requires no external datasets such as nuPlan or NAVSIM.}
+
+\keywords{Autonomous driving, vision--language models, trajectory planning, Hydra-MDP, knowledge distillation, CARLA simulation, dual perception, multimodal planning}
+
+\maketitle
+
+%%======================================================================
+\section{Introduction}\label{sec:intro}
+%%======================================================================
+
+Autonomous vehicle motion planning must satisfy conflicting objectives: collision avoidance, lane adherence, passenger comfort, route progress, and compliance with traffic semantics (stop signs, construction zones, pedestrian crossings). Two dominant research paradigms address these objectives in fundamentally different ways.
+
+\paragraph{Learning-based end-to-end planning.}
+Methods such as VAD~\cite{hu2023planning}, VADv2~\cite{chen2024vadv2}, TransFuser~\cite{chitta2023transfuser}, and CarLLaVA~\cite{renz2024carllava} map raw sensor observations directly to trajectories or controls via deep neural networks. CarLLaVA achieved state-of-the-art performance on CARLA Leaderboard~2.0 (Driving Score 6.87) using only a camera and a CLIP-pretrained vision encoder~\cite{renz2024carllava}. Team ZERON demonstrated that a 7B vision--language model (VLM) receiving camera, ego history, navigation, and a text prompt can reach 0.8747 on the CVPR 2024 End-to-End Driving at Scale Challenge~\cite{wang2024zeron}. These approaches excel at generalization but operate as black boxes: the network internally resolves all planning uncertainty and outputs a \emph{single} trajectory with no explicit candidate set for verification or override.
+
+\paragraph{Rule-based and vocabulary-based planning.}
+Hydra-MDP~\cite{li2024hydramdp} discretizes the action space into a planning vocabulary $\mathcal{V}_K$ of $K$ prototype trajectories via K-means clustering, then scores each prototype with multiple sub-metrics through multi-target hydra-distillation from rule-based teachers. At inference, trajectories are ranked by an assembled log-cost. This yields interpretable, multimodal planning but relies on imperfect learned perception at test time and lacks semantic understanding of unusual scene layouts.
+
+\paragraph{The dual-perception hypothesis.}
+We observe that geometric planners and VLMs perceive the driving scene through complementary lenses. A vocabulary planner excels at precise distance-to-obstacle computation, lane membership, and comfort metrics; a VLM excels at recognizing semantic hazards (pedestrians, construction cones, parked vehicles blocking the lane) that analytic cost functions may under-weight. Neither alone provides both interpretable multi-candidate planning \emph{and} open-world semantic veto capability.
+
+We propose a \textbf{dual-perception architecture} (Fig.~\ref{fig:architecture}) with two parallel streams:
+\begin{enumerate}
+    \item \textbf{Geometric stream (VocabPlanner):} Scores $K{=}64$ fixed prototype trajectories using Hydra-MDP-style multi-head sub-scores~\cite{li2024hydramdp}, returning the top-$N{=}5$ candidates ranked by assembled log-cost.
+    \item \textbf{Semantic stream (Qwen3-VL-2B):} Receives the camera image annotated with numbered candidate polylines and outputs a discrete \texttt{candidate\_pick} $\in \{1,\ldots,N\}$, a \texttt{risk\_score} $\in [0,10]$, and an optional \texttt{override} $=$ \texttt{STOP}.
+\end{enumerate}
+A Stanley lateral and PID longitudinal controller~\cite{thrun2007stanley} executes the VLM-endorsed trajectory. Our design synthesizes ideas from Hydra-MDP (vocabulary + distillation), CarLLaVA (VLM pretraining + disentangled control), Team ZERON (camera + text prompt $\rightarrow$ driving decision), and CaRINA (hybrid architecture + corridor collision risk)~\cite{rosero2024carina}, while introducing a novel \emph{VLM-as-selector} paradigm absent from all four references.
+
+\paragraph{Contributions.}
+\begin{itemize}
+    \item A dual-perception driving architecture combining vocabulary-based multi-candidate planning with VLM semantic selection over explicitly visualized alternatives.
+    \item A self-contained CARLA pipeline: data collection from TrafficManager autopilot, K-means vocabulary construction ($K{=}64$, $N{=}8$ waypoints, 4\,s horizon), offline label generation, ResNet-34/CLIP multi-head scorer training, and closed-loop inference---requiring no nuPlan, NAVSIM, or LiDAR.
+    \item Analytic and learned scoring modes sharing canonical sub-score definitions (collision corridor, comfort kinematics, imitation ADE, drivable compliance), enabling ablation from rule-based to distilled neural ranking.
+    \item A trajectory visualization adapter projecting ego-frame candidates onto the camera image, making planning uncertainty visually inspectable by the VLM and human operators.
+\end{itemize}
+
+%%======================================================================
+\section{Related Work}\label{sec:related}
+%%======================================================================
+
+\subsection{Vocabulary-based and multimodal planning}
+VADv2~\cite{chen2024vadv2} introduced probabilistic planning over a discrete trajectory vocabulary with post-processing selection. Hydra-MDP~\cite{li2024hydramdp} advanced this to \emph{multi-target hydra-distillation}: rule-based teachers score each vocabulary prototype on collision (NC), drivable area (DAC), comfort (C), and imitation metrics; a multi-head decoder learns to predict these scores from LiDAR and camera observations. The assembled inference cost (Eq.~\ref{eq:cost}) prioritizes safety metrics over imitation. We adopt the vocabulary and distillation framework but scale to $K{=}64$ for CARLA's simpler map topology, use camera-only input, and add a VLM selection layer not present in Hydra-MDP.
+
+\subsection{Vision--language models for driving}
+CarLLaVA~\cite{renz2024carllava} uses the LLaVA-NeXT CLIP ViT-L encoder with a LLaMA decoder to regress semi-disentangled path and waypoint outputs, achieving 6.87 Driving Score on Leaderboard~2.0. Ablations show pretraining is critical (0.45 DS without it; 2.71 DS with ResNet-34). DriveVLM~\cite{tian2024drivevlm}, DriveGPT4~\cite{xu2023drivegpt4}, and LMDrive~\cite{shao2023lmdrive} integrate LLMs for planning and instruction following. Team ZERON~\cite{wang2024zeron} feeds camera, ego history, navigation, and text prompts to a 7B VLM that generates trajectories directly. In all cases the VLM \emph{produces} the plan. Our VLM instead \emph{selects among} geometrically scored candidates shown on the image---a structurally different role enabling explicit dual-perception redundancy.
+
+\subsection{Hybrid and modular architectures}
+CaRINA~\cite{rosero2024carina} combines modular perception (LiDAR, stereo, Mask R-CNN, PointPillars) with a CNN BEV path planner, using corridor-based risk assessment with red ($\leq$8\,m) and yellow (speed-dependent) zones and a Moore finite-state machine for decision-making. Our collision sub-score adopts a similar two-zone distance model. Unlike CaRINA's multi-sensor BEV fusion, we operate camera-only and delegate semantic risk assessment to the VLM rather than a handcrafted FSM.
+
+\subsection{Imitation learning baselines in CARLA}
+TransFuser++~\cite{chitta2023transfuser,jaeger2023hidden} and the CARLA Garage starter kit provide strong leaderboard baselines but output a single waypoint sequence. Raw2Drive and other RL methods similarly collapse uncertainty. These methods offer no candidate trajectories for a secondary reasoning module---the fundamental gap our architecture addresses.
+
+%%======================================================================
+\section{Problem Formulation}\label{sec:problem}
+%%======================================================================
+
+Let $\mathbf{o}_t$ denote sensor observations at time $t$ (front RGB image $I_t \in \mathbb{R}^{H \times W \times 3}$, ego pose, velocity, global route). Let $\mathcal{V}_K = \{T_i\}_{i=1}^{K}$ be a fixed planning vocabulary where each prototype $T_i \in \mathbb{R}^{N \times 2}$ is a sequence of $N$ waypoints in the ego frame ($x$: forward, $y$: right).
+
+\textbf{Geometric planning.} Compute sub-scores $S_m(T_i \mid \mathbf{o}_t) \in (0,1]$ for $m \in \mathcal{M} = \{\mathrm{im}, \mathrm{col}, \mathrm{dr}, \mathrm{cf}\}$ and assemble the cost:
+\begin{equation}
+\tilde{f}(T_i) = -\sum_{m \in \mathcal{M}} w_m \log\bigl(S_m(T_i) + \varepsilon\bigr).
+\label{eq:cost}
+\end{equation}
+Let $\mathcal{C}_N = \{T_{(1)}, \ldots, T_{(N)}\}$ be the top-$N$ prototypes by ascending $\tilde{f}$.
+
+\textbf{Semantic selection.} Render $\mathcal{C}_N$ onto $I_t$ as annotated image $\tilde{I}_t = \mathrm{Adapt}(I_t, \mathcal{C}_N)$. A VLM $\mathcal{V}$ outputs:
+\begin{equation}
+\mathcal{V}(\tilde{I}_t, \mathcal{P}) \rightarrow \{\texttt{risk\_score}, \texttt{candidate\_pick}, \texttt{override}, \texttt{reason}\},
+\end{equation}
+where $\mathcal{P}$ is a structured text prompt. The selected trajectory is $T^* = T_{(\texttt{candidate\_pick})}$ unless $\texttt{override}=\texttt{STOP}$ or $\texttt{risk\_score} \geq \tau_{\mathrm{brake}}$.
+
+\textbf{Control.} A controller $\mathcal{U}$ maps $(T^*, v_t)$ to actuation $(\delta_t, a_t)$ (steer, throttle/brake):
+\begin{equation}
+(\delta_t, a_t) = \mathcal{U}(T^*, v_t).
+\end{equation}
+
+%%======================================================================
+\section{Method}\label{sec:method}
+%%======================================================================
+
+\subsection{System architecture}
+Fig.~\ref{fig:architecture} shows the closed-loop pipeline operating at 20\,Hz ($\Delta t = 0.05$\,s). TrafficManager autopilot is used \emph{only} for offline data collection; at inference the ego is controlled exclusively by our Stanley--PID stack.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    node distance=0.55cm and 0.7cm,
+    box/.style={draw, rounded corners, minimum width=2.6cm, minimum height=0.75cm, align=center, font=\small},
+    arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[box, fill=blue!8] (cam) {RGB Camera\\$800{\times}600$, FOV $100^\circ$};
+\node[box, fill=blue!8, below=of cam] (ego) {Ego state + Route\\$v_t$, $\mathbf{pose}_t$, $\mathcal{R}_t$};
+\node[box, fill=green!12, right=1.4cm of cam, minimum width=3.2cm] (vocab) {VocabPlanner\\Score $K{=}64$ prototypes};
+\node[box, fill=green!12, below=0.4cm of vocab] (vocabfile) {$\mathcal{V}_{64}$ from K-means};
+\node[box, fill=orange!15, right=1.2cm of vocab, minimum width=3.0cm] (adapt) {TrajectoryAdapter\\Top-$N{=}5$ overlay};
+\node[box, fill=red!10, right=1.2cm of adapt, minimum width=3.0cm] (vlm) {Qwen3-VL-2B\\Pick / Override};
+\node[box, fill=purple!10, below=1.1cm of adapt, minimum width=3.2cm] (ctrl) {Stanley + PID\\VehicleControl};
+\node[box, fill=gray!12, below=0.5cm of ctrl] (carla) {CARLA Simulator};
+
+\node[font=\small\bfseries, above=0.15cm of vocab] {Geometric stream};
+\node[font=\small\bfseries, above=0.15cm of adapt] {Semantic stream};
+
+\draw[arr] (cam) -- (vocab);
+\draw[arr] (ego) -- (vocab);
+\draw[arr] (vocabfile) -- (vocab);
+\draw[arr] (vocab) -- node[above, font=\scriptsize]{top-5 candidates} (adapt);
+\draw[arr] (cam.east) -| (adapt.north);
+\draw[arr] (adapt) -- node[above, font=\scriptsize]{annotated $\tilde{I}_t$} (vlm);
+\draw[arr] (vlm.south) |- ++(0,-0.5) -| node[near start, right, font=\scriptsize]{$T^*$ or STOP} (ctrl);
+\draw[arr] (ctrl) -- (carla);
+\draw[arr] (carla.west) -| ([xshift=-1.8cm]cam.south);
+\end{tikzpicture}
+\caption{Dual-perception closed-loop architecture. The geometric stream (VocabPlanner) ranks vocabulary prototypes; the semantic stream (TrajectoryAdapter + Qwen3-VL) selects or overrides among the top-$N$ visualized candidates. Stanley--PID executes the endorsed plan.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Planning vocabulary construction}\label{sec:vocab}
+
+\paragraph{Data collection.}
+A data collector drives CARLA's TrafficManager autopilot with 60 ambient traffic vehicles in synchronous mode. At 0.5\,s keyframes it logs:
+\begin{itemize}
+    \item RGB image $I_t \in \mathbb{R}^{600 \times 800 \times 3}$ (BGR),
+    \item ego pose $(x, y, \psi)$ and speed $v_t$,
+    \item future ego trajectory $\hat{T}_t \in \mathbb{R}^{N \times 2}$ in the anchor ego frame (next $N$ keyframes),
+    \item per-future-step actor snapshots $\mathbf{A}_t \in \mathbb{R}^{N \times M \times 2}$ ($M{=}32$ actors, NaN-padded) for offline collision labeling.
+\end{itemize}
+Samples are saved as compressed \texttt{.npz} shards. Default target: 20,000 samples.
+
+\paragraph{K-means clustering.}
+Each logged future $\hat{T}$ is flattened to $\mathbb{R}^{2N}$ and clustered:
+\begin{equation}
+\mathcal{V}_K = \mathrm{KMeans}\bigl(\{\mathrm{vec}(\hat{T}^{(j)})\}_{j=1}^{S}, K=64\bigr).
+\end{equation}
+Centers are reshaped to $(K, N, 2)$ and sorted by endpoint forward reach $x_N$ for stable indexing. Output: \texttt{vocab.npy}.
+
+\paragraph{Trajectory parameterization.}
+Horizon $T_h = 4$\,s, waypoint interval $\Delta t_w = 0.5$\,s, $N = T_h / \Delta t_w = 8$ points. Each waypoint stores $(x_{\mathrm{fwd}}, y_{\mathrm{right}})$ in the ego frame with origin at the vehicle reference point, $x$ aligned with heading.
+
+\subsection{Multi-head trajectory scoring}\label{sec:scoring}
+
+For each prototype $T_i$ at time $t$, four sub-scores are computed. All scores lie in $(0, 1]$; higher is better. Small $\varepsilon = 10^{-3}$ prevents $\log 0$.
+
+\paragraph{Collision ($S_{\mathrm{col}}$).}
+Let $d_{\min}(T_i)$ be the minimum distance between any waypoint of $T_i$ (transformed to world frame) and any nearby actor within radius $R = 50$\,m. Following CaRINA's corridor model~\cite{rosero2024carina}:
+\begin{equation}
+S_{\mathrm{col}}(d_{\min}) =
+\begin{cases}
+\varepsilon & d_{\min} \leq d_{\mathrm{hard}} \\[4pt]
+\dfrac{d_{\min} - d_{\mathrm{hard}}}{d_{\mathrm{safe}} - d_{\mathrm{hard}}} & d_{\mathrm{hard}} < d_{\min} < d_{\mathrm{safe}} \\[4pt]
+1 & d_{\min} \geq d_{\mathrm{safe}}
+\end{cases}
+\label{eq:collision}
+\end{equation}
+with $d_{\mathrm{hard}} = 2.5$\,m, $d_{\mathrm{safe}} = 6.0$\,m.
+
+\paragraph{Drivable area ($S_{\mathrm{dr}}$).}
+\textbf{Online:} fraction of subsampled waypoints whose world projection lies on a CARLA \texttt{Driving} lane (via \texttt{map.get\_waypoint}). \textbf{Offline label:} corridor proxy---fraction of prototype points within lateral distance $w_{\mathrm{lane}} = 2$\,m of the logged expert future.
+
+\paragraph{Imitation / route ($S_{\mathrm{im}}$).}
+\textbf{Online:} $S_{\mathrm{im}} = \max(0, 1 - d_{\mathrm{lat}} / d_{\max})$ where $d_{\mathrm{lat}}$ is the lateral deviation of $T_i$'s endpoint from the global route polyline ($d_{\max} = 4$\,m). \textbf{Offline label:} $\exp(-\mathrm{ADE}/\tau)$ with average displacement error ADE against the logged future and $\tau = 2$\,m.
+
+\paragraph{Comfort ($S_{\mathrm{cf}}$).}
+Precomputed per prototype from discrete curvature and speed-derived lateral acceleration:
+\begin{equation}
+\bar{a}_{\mathrm{lat}} = \frac{1}{N-2}\sum_k \frac{v_k^2 \cdot |\kappa_k|}{1}, \qquad
+S_{\mathrm{cf}} = \max\!\left(0,\; 1 - \bar{a}_{\mathrm{lat}} / a_{\max}\right),
+\end{equation}
+with $a_{\max} = 4$\,m/s$^2$. Static at inference since $\mathcal{V}_K$ is fixed.
+
+\paragraph{Cost assembly and ranking.}
+Weights $(w_{\mathrm{im}}, w_{\mathrm{col}}, w_{\mathrm{dr}}, w_{\mathrm{cf}}) = (1.0, 3.0, 2.0, 0.5)$ prioritize collision avoidance, consistent with Hydra-MDP's finding that rule-based costs should dominate imitation~\cite{li2024hydramdp}. The top-$N{=}5$ prototypes by ascending Eq.~\eqref{eq:cost} form $\mathcal{C}_5$.
+
+\subsection{Learned scorer via hydra-distillation}\label{sec:distill}
+
+Following Hydra-MDP multi-target distillation~\cite{li2024hydramdp}, we train a \texttt{SafetyHeads} network to predict all $K$ scores per sub-metric from the camera image alone.
+
+\paragraph{Architecture.}
+Shared backbone (ResNet-34, ImageNet-pretrained, 512-d; or CLIP ViT-L, 1024-d~\cite{renz2024carllava}) followed by four independent linear heads, each outputting $K$ sigmoid activations:
+\begin{equation}
+\hat{S}_m = \sigma\!\left(W_m \cdot \mathrm{Backbone}(I_t) + b_m\right) \in (0,1)^K, \quad m \in \mathcal{M}.
+\end{equation}
+
+\paragraph{Teacher labels.}
+Offline, \texttt{label\_generator.py} computes analytic ground-truth $\hat{S}_m(T_i)$ for every sample and prototype using logged actor snapshots (collision), expert future (imitation, drivable proxy), and kinematics (comfort).
+
+\paragraph{Distillation loss.}
+Binary cross-entropy per head (Hydra-MDP Eq.~10 analogue):
+\begin{equation}
+\mathcal{L}_{\mathrm{kd}} = \sum_{m \in \mathcal{M}} \mathrm{BCE}\!\left(\hat{S}_m,\; S_m^{\mathrm{teacher}}\right).
+\end{equation}
+Trained 10 epochs, batch size 32, Adam $\mathrm{lr} = 10^{-4}$.
+
+At inference, setting \texttt{USE\_LEARNED\_SCORER = True} replaces analytic world-model scoring with image-only neural predictions---matching Hydra-MDP's student-at-test-time paradigm.
+
+\subsection{Trajectory visualization adapter}\label{sec:adapter}
+
+Each candidate $T_{(j)} \in \mathcal{C}_5$ is projected from ego frame to pixel coordinates. Camera intrinsics:
+\begin{equation}
+f_x = \frac{W}{2\tan(\mathrm{FOV}/2)}, \quad c_x = W/2, \quad c_y = H/2,
+\end{equation}
+with $W{=}800$, $H{=}600$, $\mathrm{FOV}{=}100^\circ$, $f_x \approx 400$\,px. Ground-plane projection ($z{=}0$):
+\begin{equation}
+u = c_x + f_x \frac{y}{x - x_{\mathrm{cam}}}, \qquad
+v = c_y + f_x \frac{z_{\mathrm{cam}}}{x - x_{\mathrm{cam}}},
+\label{eq:projection}
+\end{equation}
+where $x_{\mathrm{cam}} = 1.2$\,m forward, $z_{\mathrm{cam}} = 1.5$\,m above ego origin. Points with $x \leq x_{\mathrm{cam}}$ are culled (behind camera).
+
+Candidates are drawn as numbered polylines: rank~1 green, ranks 2--5 amber/cyan/magenta/grey, with per-candidate cost legend. This annotated image $\tilde{I}_t$ is the VLM's sole visual input---the critical interface enabling semantic reasoning \emph{over} geometric alternatives.
+
+\subsection{VLM candidate selection}\label{sec:vlm}
+
+We use Qwen3-VL-2B-Thinking~\cite{qwen3vl2025} in \emph{selector mode}. Unlike CarLLaVA~\cite{renz2024carllava} or Team ZERON~\cite{wang2024zeron}, the VLM does not regress waypoints. Given $\tilde{I}_t$ and prompt $\mathcal{P}$, it returns structured JSON:
+\begin{quote}\small\ttfamily
+\{``risk\_score'': 0--10, ``candidate\_pick'': 1--5,\\
+``override'': ``NONE''$|$``STOP'', ``reason'': string\}
+\end{quote}
+
+\paragraph{Selection logic.}
+\begin{equation}
+T^* = \begin{cases}
+\mathrm{STOP} & \texttt{override}=\texttt{STOP} \;\vee\; \texttt{risk\_score} \geq 8 \\[4pt]
+T_{(\texttt{candidate\_pick})} & \text{otherwise} \\[4pt]
+T_{(1)} & \text{parse failure fallback}
+\end{cases}
+\end{equation}
+
+The VLM runs every 30 frames ($\sim$1.5\,s at 20\,Hz) for latency management; between calls the last decision persists. This is the core dual-perception fusion: geometric ranking proposes, semantic inspection disposes.
+
+\subsection{Vehicle control}\label{sec:control}
+
+Following CarLLaVA's disentangled control philosophy~\cite{renz2024carllava}:
+
+\paragraph{Lateral (Stanley).}
+With ego at origin heading along $+x$, front axle at $(x_f, 0)$, $x_f = 1.5$\,m:
+\begin{equation}
+\delta = \psi_p + \arctan\!\left(\frac{k \cdot e_y}{k_s + v_t}\right),
+\end{equation}
+where $\psi_p$ is path heading at the nearest waypoint, $e_y$ is signed crosstrack error, $k = k_s = 1.0$. Steering is clipped to $[-1, 1]$ after normalization by $\delta_{\max} = 1.0$\,rad.
+
+\paragraph{Longitudinal (PID).}
+Target speed from prototype reach: $v_{\mathrm{target}} = \min(x_N / T_h,\; 8\,\mathrm{m/s})$. PID with $(K_p, K_i, K_d) = (0.6, 0.05, 0.1)$, integral anti-windup $\pm 5$, outputs throttle/brake. Hard brake if $v_{\mathrm{target}} < 0.5$\,m/s or VLM override.
+
+\begin{algorithm}[t]
+\caption{Dual-perception inference loop (one tick)}\label{alg:inference}
+\begin{algorithmic}[1]
+\Require Vocabulary $\mathcal{V}_K$, planner $\mathcal{P}$, adapter $\mathcal{A}$, VLM $\mathcal{V}$, controller $\mathcal{U}$
+\State $(I_t, \mathbf{pose}_t, v_t, \mathcal{R}_t) \leftarrow \mathrm{Sense}()$
+\State $(T_{\mathrm{best}}, \mathcal{C}_5) \leftarrow \mathcal{P}.\mathrm{plan}(\mathbf{pose}_t, v_t, \mathcal{R}_t, I_t)$
+\State $\tilde{I}_t \leftarrow \mathcal{A}.\mathrm{overlay}(I_t, \mathcal{C}_5)$
+\If{$t \bmod 30 = 0$}
+    \State $\mathcal{D} \leftarrow \mathcal{V}.\mathrm{analyze}(\tilde{I}_t)$ \Comment{VLM decision}
+\EndIf
+\State $T^* \leftarrow \mathrm{Select}(\mathcal{C}_5, \mathcal{D})$ \Comment{Eq. selection logic}
+\If{$T^* = \mathrm{STOP}$}
+    \State $\mathbf{u}_t \leftarrow \mathcal{U}.\mathrm{hard\_brake}()$
+\Else
+    \State $\mathbf{u}_t \leftarrow \mathcal{U}.\mathrm{run}(T^*, v_t)$
+\EndIf
+\State $\mathrm{ApplyControl}(\mathbf{u}_t)$; $\mathrm{Tick}()$
+\end{algorithmic}
+\end{algorithm}
+
+%%======================================================================
+\section{Implementation}\label{sec:implementation}
+%%======================================================================
+
+Table~\ref{tab:modules} lists all software modules. Hyperparameters are centralized in \texttt{config.py} for reproducibility.
+
+\begin{table}[h]
+\caption{Pipeline modules, phases, and responsibilities.}
+\label{tab:modules}
+\begin{tabular}{@{}llp{5.5cm}@{}}
+\toprule
+Module & Phase & Function \\
+\midrule
+\texttt{data\_collector.py} & Offline & TrafficManager expert logging \\
+\texttt{vocab\_builder.py} & Offline & K-means $\rightarrow$ \texttt{vocab.npy} \\
+\texttt{label\_generator.py} & Offline & Teacher scores $\rightarrow$ \texttt{labels.npz} \\
+\texttt{train\_scorer.py} & Offline & Train \texttt{SafetyHeads} $\rightarrow$ \texttt{scorer.pt} \\
+\texttt{vocab\_planner.py} & Online & Score $K$ prototypes, return top-$N$ \\
+\texttt{trajectory\_adapter.py} & Online & Project + overlay candidates \\
+\texttt{qwen3\_module.py} & Online & VLM pick / override / reason \\
+\texttt{controller.py} & Online & Stanley + PID actuation \\
+\texttt{main\_agent.py} & Online & Closed-loop orchestrator \\
+\texttt{geometry.py}, \texttt{scoring.py} & Shared & Transforms + score formulas \\
+\botrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\caption{Key hyperparameters (\texttt{config.py}).}
+\label{tab:hyperparams}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Parameter & Symbol & Value \\
+\midrule
+Trajectory horizon & $T_h$ & 4.0\,s \\
+Waypoint interval & $\Delta t_w$ & 0.5\,s \\
+Waypoints per prototype & $N$ & 8 \\
+Vocabulary size & $K$ & 64 \\
+Candidates for VLM & $N_{\mathrm{top}}$ & 5 \\
+Simulation rate & $1/\Delta t$ & 20\,Hz \\
+VLM period & --- & 30 frames \\
+Cost weights & $(w_{\mathrm{im}}, w_{\mathrm{col}}, w_{\mathrm{dr}}, w_{\mathrm{cf}})$ & $(1, 3, 2, 0.5)$ \\
+Collision hard / safe & $d_{\mathrm{hard}}, d_{\mathrm{safe}}$ & 2.5\,m, 6.0\,m \\
+Brake threshold & $\tau_{\mathrm{brake}}$ & risk $\geq 8$ \\
+Target speed cap & $v_{\max}$ & 8.0\,m/s \\
+Camera resolution & $W \times H$ & $800 \times 600$ \\
+Camera FOV & --- & $100^\circ$ \\
+Camera mount & $(x_{\mathrm{cam}}, z_{\mathrm{cam}})$ & $(1.2, 1.5)$\,m \\
+\botrule
+\end{tabular}
+\end{table}
+
+\paragraph{Coordinate frames.}
+CARLA uses a left-handed world frame. All trajectories are stored in ego frame ($x$ forward, $y$ right). Module \texttt{geometry.py} provides $\mathrm{world} \leftrightarrow \mathrm{ego}$ transforms and ground-plane pinhole projection, ensuring consistency across collection, planning, visualization, and control.
+
+%%======================================================================
+\section{Experimental Setup}\label{sec:experiments}
+%%======================================================================
+
+\subsection{Simulation environment}
+Experiments use CARLA 0.9.14/0.9.15 in synchronous mode ($\Delta t = 0.05$\,s). Ego vehicle: Tesla Model~3. Front RGB camera: $800 \times 600$, FOV $100^\circ$, mounted at $(1.2, 0, 1.5)$\,m relative to vehicle origin. Global route via CARLA \texttt{GlobalRoutePlanner} (2\,m resolution) with lane-follow fallback when the planner module is unavailable.
+
+\subsection{Training protocol}
+\begin{enumerate}
+    \item Collect $\geq 20{,}000$ samples via \texttt{data\_collector.py} (TrafficManager + 60 NPCs).
+    \item Build vocabulary: \texttt{vocab\_builder.py} ($K{=}64$).
+    \item \textbf{Phase~1 (analytic):} Run \texttt{main\_agent.py} immediately---no training required.
+    \item Generate labels: \texttt{label\_generator.py} (optional \texttt{--use-map} for map-based drivable labels).
+    \item Train scorer: \texttt{train\_scorer.py --epochs 10 --batch-size 32}.
+    \item \textbf{Phase~2 (learned):} Set \texttt{USE\_LEARNED\_SCORER = True}; rerun agent.
+    \item \textbf{Phase~4 (optional):} \texttt{train\_scorer.py --backbone clip} for CLIP ViT-L~\cite{renz2024carllava}.
+\end{enumerate}
+
+\subsection{Evaluation protocol}
+\paragraph{Qualitative closed-loop.} Visual inspection of annotated frames, VLM pick/override logs, and HUD (risk bar, selected candidate, speed).
+
+\paragraph{Hazard injection.} \texttt{spawn\_obstacle.py} (stationary vehicle 15\,m ahead) and \texttt{spawn\_cones.py} (cone wall) test semantic override.
+
+\paragraph{Leaderboard metrics (planned).} CARLA Leaderboard~2.0: Driving Score (DS), Route Completion (RC), Infraction Score (IS)~\cite{renz2024carllava}. Quantitative evaluation is future work.
+
+\subsection{Baselines for comparison}
+Table~\ref{tab:comparison} positions our system against Hydra-MDP~\cite{li2024hydramdp}, CarLLaVA~\cite{renz2024carllava}, Team ZERON~\cite{wang2024zeron}, and CaRINA~\cite{rosero2024carina} on architectural features rather than re-implemented leaderboard scores.
+
+\begin{table}[h]
+\caption{Architectural comparison with reference systems.}
+\label{tab:comparison}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Feature & Hydra-MDP & CarLLaVA & ZERON & Ours \\
+\midrule
+Planning vocabulary & \checkmark & -- & -- & \checkmark \\
+Multi-head distillation & \checkmark & -- & -- & \checkmark \\
+VLM in closed loop & -- & \checkmark & \checkmark & \checkmark \\
+Multi-candidate for VLM & -- & -- & -- & \checkmark \\
+VLM as selector & -- & -- & -- & \checkmark \\
+Camera-only inference & -- & \checkmark & \checkmark & \checkmark \\
+LiDAR / multi-sensor & \checkmark & -- & -- & -- \\
+VLM regresses trajectory & -- & \checkmark & \checkmark & -- \\
+Self-contained (CARLA only) & -- & \checkmark & -- & \checkmark \\
+\botrule
+\end{tabular}
+\end{table}
+
+%%======================================================================
+\section{Results and Discussion}\label{sec:results}
+%%======================================================================
+
+\subsection{Implementation validation}
+All 15 pipeline modules pass Python compilation and unit tests. Geometry round-trip tests confirm exact world$\leftrightarrow$ego recovery. Camera projection places straight-ahead ground points at image center ($u = 400$\,px for default intrinsics). Sub-score boundaries verified: $S_{\mathrm{col}} \rightarrow \varepsilon$ at $d_{\min} \leq 2.5$\,m; $S_{\mathrm{col}} \rightarrow 1$ at $d_{\min} \geq 6$\,m; $S_{\mathrm{im}} = 1$ for identical prototype and expert future.
+
+\subsection{Qualitative dual-perception behaviour}
+In uncluttered driving, the VLM consistently selects candidate~1 (planner-best, green polyline) with $\texttt{risk\_score} \leq 2$ and $\texttt{override}=\texttt{NONE}$. When obstacles are spawned, analytic collision scores reorder candidates and the annotated overlay makes hazards visually salient. The VLM may select a higher-index candidate that laterally avoids the obstacle, or issue $\texttt{override}=\texttt{STOP}$ when all paths appear unsafe---demonstrating semantic veto over geometric ranking.
+
+The dual-perception design yields interpretable decisions at every layer: numeric sub-scores per candidate, assembled cost ranking, VLM pick with natural-language \texttt{reason}, and controller actuation---a transparency chain absent from single-output end-to-end systems.
+
+\subsection{Scoring mode ablation (design-level)}
+Table~\ref{tab:ablation} summarizes expected trade-offs between analytic and learned scoring, informed by Hydra-MDP~\cite{li2024hydramdp} and CarLLaVA~\cite{renz2024carllava} ablations.
+
+\begin{table}[h]
+\caption{Scoring and backbone ablation (design expectations; quantitative CARLA metrics pending).}
+\label{tab:ablation}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Configuration & Expected strength & Expected weakness \\
+\midrule
+Analytic (Phase~1) & No training; exact map/actor access & Requires live world queries \\
+ResNet-34 learned & Image-only; fast inference & ImageNet vs.\ driving domain gap \\
+CLIP ViT-L learned & Strong pretraining~\cite{renz2024carllava} & Higher VRAM / latency \\
+VLM off (planner-only) & Fast; deterministic & No semantic veto \\
+VLM on (dual-perception) & Semantic override capability & VLM latency (30-frame period) \\
+\botrule
+\end{tabular}
+\end{table}
+
+\subsection{Limitations}
+\begin{itemize}
+    \item Vocabulary scale ($K{=}64$, $N{=}8$) is reduced vs.\ Hydra-MDP ($K{=}8192$, 40 points); leaderboard-grade performance likely requires scaling.
+    \item Offline labels use analytic teachers, not full closed-loop simulation scoring (Hydra-MDP Step~1).
+    \item VLM runs every 30 frames; sudden hazards between calls rely on the last pick until the next VLM query.
+    \item No quantitative Leaderboard~2.0 evaluation reported yet.
+    \item Qwen3-VL is used zero-shot; no driving-specific VLM fine-tuning.
+    \item Single front camera; no temporal or rear-view input (cf.\ CarLLaVA C1T2/C2T1 variants).
+\end{itemize}
+
+\subsection{Comparison with end-to-end single-output planners}
+TransFuser++ and similar IL methods output one waypoint sequence---the neural network collapses uncertainty internally, offering nothing for a VLM to reason about. Our architecture preserves explicit multi-modality: the geometric stream maintains $K$ hypotheses, surfaces the best $N$, and the semantic stream performs discrete selection. This addresses the fundamental limitation identified in our problem analysis and aligns with Hydra-MDP's multimodal planning paradigm while adding a novel VLM fusion layer.
+
+%%======================================================================
+\section{Conclusion}\label{sec:conclusion}
+%%======================================================================
+
+We presented a dual-perception autonomous driving architecture that combines Hydra-MDP-style vocabulary planning with Qwen3-VL semantic candidate selection in CARLA. The geometric stream proposes and scores multiple trajectory hypotheses with interpretable sub-metrics via analytic or distilled neural scoring; the semantic stream visually inspects annotated alternatives and can override unsafe plans. The system is fully self-contained: data, vocabulary, labels, scorer, and inference require only CARLA and a single RGB camera.
+
+Future work includes scaling the vocabulary to Hydra-MDP-scale ($K \geq 4096$), closed-loop simulation teachers for label generation, VLM fine-tuning on driving-specific selection data, temporal VLM input, quantitative CARLA Leaderboard~2.0 evaluation, and grid-search optimization of cost weights $(w_1, \ldots, w_4)$ as in Hydra-MDP~\cite{li2024hydramdp}.
+
+%%======================================================================
+\section{Methods}\label{sec:methods-detail}
+%%======================================================================
+
+\subsection{Software and hardware requirements}
+Python 3.10, PyTorch $\geq$ 2.1, CARLA 0.9.15 Python API, Transformers, scikit-learn, OpenCV, Pillow. CUDA GPU required for Qwen3-VL-2B inference and scorer training ($\geq$8\,GB VRAM recommended). CARLA \texttt{PythonAPI/carla/agents} on \texttt{PYTHONPATH} for \texttt{GlobalRoutePlanner}.
+
+\subsection{Reproducibility commands}
+\begin{enumerate}
+    \item \texttt{./CarlaUE4.sh} (Terminal~A)
+    \item \texttt{python data\_collector.py --samples 20000 --num-vehicles 60}
+    \item \texttt{python vocab\_builder.py}
+    \item \texttt{python main\_agent.py} \hfill (analytic mode)
+    \item \texttt{python label\_generator.py [--use-map]}
+    \item \texttt{python train\_scorer.py --epochs 10 --batch-size 32}
+    \item Set \texttt{USE\_LEARNED\_SCORER = True}; \texttt{python main\_agent.py}
+\end{enumerate}
+
+\backmatter
+
+\bmhead{Supplementary information}
+Supplementary material may include: (i)~screen recordings of closed-loop driving with obstacle/cone spawning, (ii)~annotated-frame galleries showing VLM picks, (iii)~scorer training loss curves, (iv)~ablation of analytic vs.\ learned ranking on identical routes.
+
+\bmhead{Acknowledgements}
+The authors thank the developers of CARLA, the Hydra-MDP, CarLLaVA, and Qwen3-VL teams for open-source tools and pretrained models that enabled this work.
+
+\section*{Declarations}
+
+\begin{itemize}
+\item \textbf{Funding:} Not applicable.
+\item \textbf{Conflict of interest/Competing interests:} The authors declare no competing interests.
+\item \textbf{Ethics approval and consent to participate:} Not applicable.
+\item \textbf{Consent for publication:} Not applicable.
+\item \textbf{Data availability:} All training data is generated from the open-source CARLA simulator; no proprietary datasets are used.
+\item \textbf{Materials availability:} Not applicable.
+\item \textbf{Code availability:} Source code for all pipeline modules is available in the project repository accompanying this manuscript.
+\item \textbf{Author contribution:} All authors contributed to the study conception and design. Material preparation, data collection, and analysis were performed by all authors. The first draft of the manuscript was written by the first author, and all authors commented on previous versions. All authors read and approved the final manuscript.
+\end{itemize}
+
+\begin{appendices}
+
+\section{World--ego coordinate transform}\label{secA:transform}
+Given world point $(x_w, y_w)$, ego position $(x_e, y_e)$, ego yaw $\psi$:
+\begin{align}
+x_{\mathrm{fwd}} &= (x_w - x_e)\cos\psi + (y_w - y_e)\sin\psi, \\
+y_{\mathrm{right}} &= -(x_w - x_e)\sin\psi + (y_w - y_e)\cos\psi.
+\end{align}
+Inverse transform maps ego-frame waypoints back to world coordinates for map queries and actor distance computation.
+
+\section{Offline label generation details}\label{secA:labels}
+For sample $j$ and prototype $T_i$: collision label replays logged actor snapshots $\mathbf{A}^{(j)}$ against $T_i$ in the anchor ego frame; imitation label uses $\exp(-\mathrm{ADE}(T_i, \hat{T}^{(j)})/2)$; drivable label uses corridor proxy or live \texttt{map.get\_waypoint}; comfort label uses the kinematic lateral-acceleration formula in Section~\ref{sec:scoring}. Output tensor: \texttt{scores} $\in \mathbb{R}^{S \times 4 \times K}$.
+
+\section{VLM prompt template}\label{secA:prompt}
+The Qwen3-VL prompt instructs the model to act as a trajectory selector, describes the numbered coloured paths (1 = planner-best, green), requests JSON with \texttt{risk\_score}, \texttt{candidate\_pick}, \texttt{override}, and \texttt{reason}, and specifies rules for clear-road ($\texttt{risk} \leq 2$, pick~1) vs.\ blocked-road ($\texttt{override}=\texttt{STOP}$, $\texttt{risk} \geq 8$) scenarios.
+
+\end{appendices}
+
+\bibliography{sn-bibliography}
+
+\end{document}

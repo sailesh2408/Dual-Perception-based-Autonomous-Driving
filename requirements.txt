@@ -1,0 +1,21 @@
+# Core
+numpy>=1.24
+opencv-python>=4.8
+pillow>=10.0
+scikit-learn>=1.3
+
+# Deep learning
+torch>=2.1
+torchvision>=0.16
+
+# VLM stack
+transformers>=4.46
+qwen-vl-utils>=0.0.8
+accelerate>=0.30
+
+# Notes:
+# - `carla` is installed from the CARLA simulator distribution (the PythonAPI
+#   .egg / wheel that ships with your CARLA build). Install the version that
+#   matches your simulator, e.g. `pip install carla==0.9.15`.
+# - `agents.navigation.global_route_planner` ships inside CARLA's PythonAPI
+#   (PythonAPI/carla/agents). Make sure that directory is on PYTHONPATH.
